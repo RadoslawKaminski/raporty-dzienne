@@ -1,5 +1,5 @@
 import * as XLSX from 'xlsx';
-import { supabase } from './supabaseClient';
+import { supabase, supabaseNoSession } from './supabaseClient';
 
 // --- INTERFEJSY ---
 
@@ -55,6 +55,7 @@ let state: AppState = {
 };
 
 let activeDraftReport: DailyReport | null = null;
+let lastCreatedUserInfo: string | null = null; // Przechowuje dane konta, które przetrwają render()
 
 // --- INICJALIZACJA ---
 
@@ -407,6 +408,123 @@ function renderLiderView(container: HTMLElement) {
       </div>
     `;
   };
+
+// 3. KARTA: ZARZĄDZANIE ZESPOŁEM (DODAWANIE PRACOWNIKÓW)
+  const teamCard = document.createElement('div');
+  teamCard.className = 'card';
+  teamCard.style.marginTop = '20px';
+  
+  // Sprawdzamy, czy mamy zapisane dane o ostatnio utworzonym koncie
+  const resultStyle = lastCreatedUserInfo ? 'block' : 'none';
+  const resultText = lastCreatedUserInfo || '';
+
+  teamCard.innerHTML = `
+    <h3>Zarządzanie zespołem (Tworzenie kont pracowników)</h3>
+    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 15px; margin-bottom: 20px;">
+      <div class="form-group">
+        <label>Imię i Nazwisko:</label>
+        <input type="text" id="newEmpFullName" placeholder="np. Jan Kowalski" />
+      </div>
+      <div class="form-group">
+        <label>Adres E-mail:</label>
+        <input type="email" id="newEmpEmail" placeholder="np. jan.kowalski@firma.pl" />
+      </div>
+      <div class="form-group">
+        <label>Rola:</label>
+        <select id="newEmpRole">
+          <option value="pracownik">Pracownik</option>
+          <option value="lider">Lider / Admin</option>
+        </select>
+      </div>
+    </div>
+    <button id="btnCreateEmployee" style="background-color: #28a745;">Utwórz konto pracownika</button>
+    
+    <div id="newAccountResult" style="display: ${resultStyle}; margin-top: 15px; padding: 15px; background: #e9ecef; border-left: 4px solid #28a745; border-radius: 4px;">
+      ${resultText}
+    </div>
+  `;
+  container.appendChild(teamCard);
+
+  // Obsługa przycisku tworzenia pracownika
+  const btnCreateEmployee = teamCard.querySelector('#btnCreateEmployee') as HTMLButtonElement;
+  btnCreateEmployee.addEventListener('click', async () => {
+    const fullNameInput = teamCard.querySelector('#newEmpFullName') as HTMLInputElement;
+    const emailInput = teamCard.querySelector('#newEmpEmail') as HTMLInputElement;
+    const roleSelect = teamCard.querySelector('#newEmpRole') as HTMLSelectElement;
+    const resultDiv = teamCard.querySelector('#newAccountResult') as HTMLDivElement;
+
+    const fullName = fullNameInput.value.trim();
+    const email = emailInput.value.trim();
+    const role = roleSelect.value as 'pracownik' | 'lider';
+
+    if (!fullName || !email) {
+      alert('Wypełnij wszystkie pola (Imię i nazwisko oraz e-mail).');
+      return;
+    }
+
+    if (!isRealEmployeeName(fullName)) {
+      alert('Imię i Nazwisko pracownika musi składać się dokładnie z dwóch wyrazów zawierających tylko litery.');
+      return;
+    }
+
+    // Generowanie losowego tymczasowego hasła (8 znaków)
+    const tempPassword = Math.random().toString(36).substring(2, 10);
+    btnCreateEmployee.disabled = true;
+    btnCreateEmployee.textContent = 'Tworzenie konta...';
+
+    try {
+      // Rejestracja w Supabase Auth bez zapisu sesji (używamy supabaseNoSession!)
+      const { data: authData, error: authError } = await supabaseNoSession.auth.signUp({
+        email: email,
+        password: tempPassword
+      });
+
+      if (authError) throw authError;
+
+      if (authData.user) {
+        // Zapis profilu w tabeli profiles
+        const { error: profileError } = await supabase
+          .from('profiles')
+          .insert({
+            id: authData.user.id,
+            full_name: fullName,
+            role: role
+          });
+
+        if (profileError) throw profileError;
+
+        // Zapisujemy komunikat do zmiennej trwałej, aby przetrwał re-render
+        lastCreatedUserInfo = `
+          <strong>Sukces! Konto pracownika zostało utworzone.</strong><br>
+          Przekaż pracownikowi poniższe dane do pierwszego logowania:<br>
+          <ul style="margin-top: 5px; padding-left: 20px;">
+            <li><strong>Login (E-mail):</strong> ${email}</li>
+            <li><strong>Hasło tymczasowe:</strong> <span style="font-family: monospace; background: #fff; padding: 2px 6px; border: 1px solid #ccc; border-radius: 3px; font-weight: bold;">${tempPassword}</span></li>
+          </ul>
+          <button class="btn-secondary" style="padding: 4px 8px; font-size: 0.85em; margin-top: 5px;" onclick="window.clearNewAccountResult()">Zamknij powiadomienie</button>
+        `;
+
+        // Dodanie globalnej metody do zamknięcia/wyczyszczenia powiadomienia
+        (window as any).clearNewAccountResult = () => {
+          lastCreatedUserInfo = null;
+          render();
+        };
+
+        // Czyszczenie pól formularza wejściowego
+        fullNameInput.value = '';
+        emailInput.value = '';
+        
+        // Aktualizacja danych i pełny re-render
+        await fetchDataFromSupabase();
+        render();
+      }
+    } catch (err) {
+      alert(`Błąd podczas tworzenia pracownika: ${(err as Error).message}`);
+    } finally {
+      btnCreateEmployee.disabled = false;
+      btnCreateEmployee.textContent = 'Utwórz konto pracownika';
+    }
+  });
 }
 
 function renderPracownikView(container: HTMLElement) {

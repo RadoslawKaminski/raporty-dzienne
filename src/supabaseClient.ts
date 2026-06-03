@@ -10,3 +10,16 @@ if (!supabaseUrl || !supabaseAnonKey) {
 
 // Inicjalizacja klienta Supabase
 export const supabase = createClient(supabaseUrl, supabaseAnonKey);
+
+// Klient bez zapisu sesji, z własnym pustym storage, aby uniknąć konfliktów w przeglądarce
+export const supabaseNoSession = createClient(supabaseUrl, supabaseAnonKey, {
+  auth: {
+    persistSession: false,
+    autoRefreshToken: false,
+    storage: {
+      getItem: () => null,
+      setItem: () => {},
+      removeItem: () => {}
+    }
+  }
+});
