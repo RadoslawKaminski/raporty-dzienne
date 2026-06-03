@@ -33,15 +33,39 @@
   <body>
     <header>
       <h2>System Raportowania</h2>
-      <div class="role-selector">
-        <button id="btnRolePracownik" class="role-btn active">Pracownik</button>
-        <button id="btnRoleLider" class="role-btn inactive">Lider / Admin</button>
+      <div style="display: flex; align-items: center; gap: 15px;">
+        <!-- Informacje o zalogowanym użytkowniku -->
+        <div id="userHeaderInfo" style="display: none; color: white; font-size: 0.9em; text-align: right;">
+          Zalogowany: <strong id="loggedUserName">-</strong> (<span id="loggedUserRole">-</span>)<br>
+          <a href="#" id="btnLogout" style="color: #ffc107; font-weight: bold; text-decoration: none;">Wyloguj się</a>
+        </div>
+        <div class="role-selector" id="roleSelectorContainer" style="display: none;">
+          <button id="btnRolePracownik" class="role-btn active">Pracownik</button>
+          <button id="btnRoleLider" class="role-btn inactive">Lider / Admin</button>
+        </div>
       </div>
     </header>
 
     <div class="container">
       <!-- Status powiadomień -->
       <div id="statusAlert" style="display:none; padding: 10px; margin-bottom: 20px; border-radius: 4px;"></div>
+      
+      <!-- Widok Logowania i Rejestracji -->
+      <div id="authView" class="card" style="display: none; max-width: 450px; margin: 40px auto;">
+        <h3 id="authTitle" style="margin-top: 0;">Zaloguj się</h3>
+
+        <div class="form-group">
+          <label>Adres E-mail:</label>
+          <input type="email" id="authEmail" placeholder="np. jan.kowalski@firma.pl" />
+        </div>
+
+        <div class="form-group">
+          <label>Hasło:</label>
+          <input type="password" id="authPassword" placeholder="min. 6 znaków" />
+        </div>
+
+        <button id="btnAuthSubmit" style="width: 100%; padding: 10px; font-weight: bold;">Zaloguj się</button>
+      </div>
 
       <!-- Zmienna zawartość w zależności od roli -->
       <main id="mainContent"></main>

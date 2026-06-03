@@ -41,7 +41,8 @@ interface AppState {
   selectedEmployee: string;
   selectedDate: string;
   schedules: DailyScheduleRecord[];
-  reports: Record<string, DailyReport>;
+  reports: Record<string, DailyReport>; // Pobierane z Supabase dla wybranego dnia
+  currentUser: { id: string; fullName: string; role: 'pracownik' | 'lider' } | null; // Zalogowany użytkownik
 }
 
 let state: AppState = {
@@ -49,7 +50,8 @@ let state: AppState = {
   selectedEmployee: '',
   selectedDate: getTodayDateString(),
   schedules: [],
-  reports: {}
+  reports: {},
+  currentUser: null
 };
 
 let activeDraftReport: DailyReport | null = null;
@@ -57,9 +59,7 @@ let activeDraftReport: DailyReport | null = null;
 // --- INICJALIZACJA ---
 
 initRoleSelectors();
-fetchDataFromSupabase().then(() => {
-  render();
-});
+checkUserSession(); // Sprawdza sesję, a wewnątrz wywołuje pobieranie danych i render()
 
 // --- FUNKCJE POMOCNICZE ---
 
@@ -68,6 +68,10 @@ function getTodayDateString(): string {
   const month = String(d.getMonth() + 1).padStart(2, '0');
   const day = String(d.getDate()).padStart(2, '0');
   return `${d.getFullYear()}-${month}-${day}`;
+}
+// Dodanie brakujących funkcji zapisu i odczytu stanu lokalnego UI
+function saveState() {
+  localStorage.setItem('raporty_app_state', JSON.stringify(state));
 }
 
 function initRoleSelectors() {
@@ -406,31 +410,18 @@ function renderLiderView(container: HTMLElement) {
 }
 
 function renderPracownikView(container: HTMLElement) {
-  const employees = Array.from(new Set(state.schedules.map(s => s.employee)));
-  
-  let employeeSelectorHtml = '';
-  if (employees.length > 0) {
-    employeeSelectorHtml = `
-      <div class="form-group" style="margin-bottom: 15px; display: flex; align-items: center; gap: 10px;">
-        <label style="white-space: nowrap; margin-bottom: 0;"><strong>Kim jesteś (Test):</strong></label>
-        <select id="employeeSelect" style="width: auto;">
-          ${employees.map(emp => `<option value="${emp}" ${state.selectedEmployee === emp ? 'selected' : ''}>${emp}</option>`).join('')}
-        </select>
-      </div>
-    `;
-  }
-
   const profileCard = document.createElement('div');
   profileCard.className = 'card';
   profileCard.innerHTML = `
-    <div style="display: flex; justify-content: space-between; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 15px;">
-      <h3>Karta Pracy Pracownika</h3>
+    <div style="display: flex; justify-content: space-between; flex-wrap: wrap; gap: 10px; align-items: center;">
+      <div>
+        <h3 style="margin: 0;">Karta Pracy: ${state.currentUser ? state.currentUser.fullName : ''}</h3>
+      </div>
       <div style="display: flex; gap: 10px; align-items: center;">
         <label style="font-weight: bold;">Wybierz dzień:</label>
         <input type="date" id="pracownikDateSelect" value="${state.selectedDate}" style="width: auto; padding: 5px;" />
       </div>
     </div>
-    ${employeeSelectorHtml}
   `;
   container.appendChild(profileCard);
 
@@ -441,15 +432,6 @@ function renderPracownikView(container: HTMLElement) {
     await fetchDataFromSupabase();
     render();
   });
-
-  const empSelect = profileCard.querySelector('#employeeSelect') as HTMLSelectElement;
-  if (empSelect) {
-    empSelect.addEventListener('change', (e) => {
-      state.selectedEmployee = (e.target as HTMLSelectElement).value;
-      activeDraftReport = null;
-      render();
-    });
-  }
 
   const scheduleCard = document.createElement('div');
   scheduleCard.className = 'card';
@@ -913,4 +895,109 @@ function parseExcelSchedule(rows: any[][]): DailyScheduleRecord[] {
   }
 
   return records;
+}
+
+// --- OBSŁUGA AUTORYZACJI (SUPABASE AUTH) ---
+
+const authView = document.getElementById('authView') as HTMLDivElement;
+const btnAuthSubmit = document.getElementById('btnAuthSubmit') as HTMLButtonElement;
+const authEmail = document.getElementById('authEmail') as HTMLInputElement;
+const authPassword = document.getElementById('authPassword') as HTMLInputElement;
+
+const userHeaderInfo = document.getElementById('userHeaderInfo') as HTMLDivElement;
+const loggedUserName = document.getElementById('loggedUserName') as HTMLSpanElement;
+const loggedUserRole = document.getElementById('loggedUserRole') as HTMLSpanElement;
+const btnLogout = document.getElementById('btnLogout') as HTMLAnchorElement;
+const roleSelectorContainer = document.getElementById('roleSelectorContainer') as HTMLDivElement;
+
+
+// Obsługa wysłania formularza (Wyłącznie Logowanie)
+btnAuthSubmit.addEventListener('click', async () => {
+  const email = authEmail.value.trim();
+  const password = authPassword.value.trim();
+
+  if (!email || !password) {
+    alert('Podaj e-mail oraz hasło.');
+    return;
+  }
+
+  try {
+    // Logowanie bezpośrednio w Supabase Auth
+    const { data: authData, error: authError } = await supabase.auth.signInWithPassword({ email, password });
+    if (authError) throw authError;
+
+    if (authData.user) {
+      await checkUserSession();
+    }
+  } catch (error) {
+    alert(`Błąd logowania: ${(error as Error).message}`);
+  }
+});
+
+// Obsługa wylogowania
+btnLogout.addEventListener('click', async (e) => {
+  e.preventDefault();
+  await supabase.auth.signOut();
+  state.currentUser = null;
+  saveState();
+  location.reload(); // Najprostszy sposób na pełny reset stanu UI
+});
+
+// Sprawdzanie aktywnej sesji przy starcie aplikacji
+async function checkUserSession() {
+  const { data: { session } } = await supabase.auth.getSession();
+  
+  if (session && session.user) {
+    // Pobranie profilu użytkownika z tabeli public.profiles
+    const { data: profile, error } = await supabase
+      .from('profiles')
+      .select('full_name, role')
+      .eq('id', session.user.id)
+      .single();
+
+    if (error) {
+      console.error("Nie udało się pobrać profilu użytkownika:", error);
+      return;
+    }
+
+    if (profile) {
+      state.currentUser = {
+        id: session.user.id,
+        fullName: profile.full_name,
+        role: profile.role as 'pracownik' | 'lider'
+      };
+
+      // Automatycznie ustawiamy rolę i wybranego pracownika na zalogowanego
+      state.currentRole = profile.role as 'pracownik' | 'lider';
+      state.selectedEmployee = profile.full_name;
+      saveState();
+
+      // Dostosowanie widoczności elementów UI
+      authView.style.display = 'none';
+      const mainContent = document.getElementById('mainContent') as HTMLElement;
+      mainContent.style.display = 'block';
+
+      // Nagłówek
+      userHeaderInfo.style.display = 'block';
+      loggedUserName.textContent = profile.full_name;
+      loggedUserRole.textContent = profile.role === 'lider' ? 'Lider / Admin' : 'Pracownik';
+
+      // Lider ma dostęp do przełącznika ról, Pracownik nie (wymuszenie bezpieczeństwa na UI)
+      if (profile.role === 'lider') {
+        roleSelectorContainer.style.display = 'flex';
+      } else {
+        roleSelectorContainer.style.display = 'none';
+      }
+
+      await fetchDataFromSupabase();
+      render();
+    }
+  } else {
+    // Brak sesji – wyświetlamy tylko panel logowania
+    authView.style.display = 'block';
+    const mainContent = document.getElementById('mainContent') as HTMLElement;
+    mainContent.style.display = 'none';
+    userHeaderInfo.style.display = 'none';
+    roleSelectorContainer.style.display = 'none';
+  }
 }
