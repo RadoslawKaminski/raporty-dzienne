@@ -1,4 +1,5 @@
 import * as XLSX from 'xlsx';
+import { supabase } from './supabaseClient';
 
 // --- INTERFEJSY ---
 
@@ -27,13 +28,13 @@ interface VisitItem {
 
 interface DailyReport {
   id: string;
-  user_id: string; // Tożsamość pracownika (Nazwisko i Imię)
-  date: string;    // Format YYYY-MM-DD
+  user_id: string; // Imię i Nazwisko pracownika
+  date: string;
   total_km: number;
   visits: VisitItem[];
 }
 
-// --- STAN APLIKACJI (LOCALSTORAGE) ---
+// --- STAN APLIKACJI ---
 
 interface AppState {
   currentRole: 'pracownik' | 'lider';
@@ -55,9 +56,10 @@ let activeDraftReport: DailyReport | null = null;
 
 // --- INICJALIZACJA ---
 
-loadState();
 initRoleSelectors();
-render();
+fetchDataFromSupabase().then(() => {
+  render();
+});
 
 // --- FUNKCJE POMOCNICZE ---
 
@@ -68,41 +70,37 @@ function getTodayDateString(): string {
   return `${d.getFullYear()}-${month}-${day}`;
 }
 
-function saveState() {
-  localStorage.setItem('raporty_app_state', JSON.stringify(state));
-}
-
-function loadState() {
-  const saved = localStorage.getItem('raporty_app_state');
-  if (saved) {
-    try {
-      state = JSON.parse(saved);
-      if (!state.selectedDate) {
-        state.selectedDate = getTodayDateString();
-      }
-    } catch (e) {
-      console.error("Błąd podczas odczytu stanu", e);
-    }
-  }
-}
-
 function initRoleSelectors() {
   const btnPracownik = document.getElementById('btnRolePracownik') as HTMLButtonElement;
   const btnLider = document.getElementById('btnRoleLider') as HTMLButtonElement;
 
-  btnPracownik.addEventListener('click', () => {
+  const savedRole = localStorage.getItem('current_role') as 'pracownik' | 'lider' | null;
+  if (savedRole) {
+    state.currentRole = savedRole;
+    if (savedRole === 'lider') {
+      btnLider.className = 'role-btn active';
+      btnPracownik.className = 'role-btn inactive';
+    } else {
+      btnPracownik.className = 'role-btn active';
+      btnLider.className = 'role-btn inactive';
+    }
+  }
+
+  btnPracownik.addEventListener('click', async () => {
     state.currentRole = 'pracownik';
     btnPracownik.className = 'role-btn active';
     btnLider.className = 'role-btn inactive';
-    saveState();
+    localStorage.setItem('current_role', 'pracownik');
+    await fetchDataFromSupabase();
     render();
   });
 
-  btnLider.addEventListener('click', () => {
+  btnLider.addEventListener('click', async () => {
     state.currentRole = 'lider';
     btnLider.className = 'role-btn active';
     btnPracownik.className = 'role-btn inactive';
-    saveState();
+    localStorage.setItem('current_role', 'lider');
+    await fetchDataFromSupabase();
     render();
   });
 }
@@ -122,24 +120,122 @@ function showAlert(message: string, type: 'success' | 'danger' = 'success') {
   }
 }
 
-// Heurystyka odróżniająca pracownika od wierszy z legendą sklepów na dole tabeli
+// Sprawdzanie, czy ciąg znaków to dokładnie dwa wyrazy (np. "Kamil Dubiel")
 function isRealEmployeeName(name: string): boolean {
   const trimmed = name.trim();
-  if (!trimmed) return false;
-
-  // Filtrowanie wpisów zaczynających się od numerów (np. "830 - Łęczyca")
-  if (/^\d+/.test(trimmed)) return false;
-
-  // Filtrowanie wpisów zawierających słowo ulica ("ul.")
-  if (trimmed.toLowerCase().includes('ul.')) return false;
-
-  // Filtrowanie myślników (chyba że to nazwisko dwuczłonowe, wtedy nie ma cyfr w nazwie)
-  if (trimmed.includes('-') && /\d/.test(trimmed)) return false;
-
-  return true;
+  // Dokładnie dwa wyrazy składające się tylko z liter polskich/łacińskich, rozdzielone spacją
+  const regex = /^[a-zA-ZąęćłńóśźżĄĘĆŁŃÓŚŹŻ]+\s+[a-zA-ZąęćłńóśźżĄĘĆŁŃÓŚŹŻ]+$/;
+  return regex.test(trimmed);
 }
 
-// --- GENEROWANIE WIDOKÓW (RENDER) ---
+// Funkcja pomocnicza parsująca godziny pracy z formatu grafiku do HH:MM
+function parseHours(hoursStr: string | null): { start: string; end: string } {
+  const defaultTimes = { start: '08:00', end: '16:00' };
+  if (!hoursStr) return defaultTimes;
+
+  // Przykłady: "9:30-19:30", "9-19", "08:30 - 17:00"
+  const parts = hoursStr.split('-').map(p => p.trim());
+  if (parts.length === 2) {
+    const formatTimePart = (part: string): string => {
+      if (/^\d{1,2}$/.test(part)) {
+        return part.padStart(2, '0') + ':00';
+      }
+      if (/^\d{1,2}:\d{2}$/.test(part)) {
+        const [h, m] = part.split(':');
+        return h.padStart(2, '0') + ':' + m;
+      }
+      return part;
+    };
+
+    return {
+      start: formatTimePart(parts[0]),
+      end: formatTimePart(parts[1])
+    };
+  }
+  return defaultTimes;
+}
+
+// --- ASYNCHRONICZNA KOMUNIKACJA Z SUPABASE ---
+
+async function fetchDataFromSupabase() {
+  try {
+    const { data: scheduleData, error: scheduleError } = await supabase
+      .from('schedules')
+      .select('*')
+      .eq('date', state.selectedDate);
+
+    if (scheduleError) throw scheduleError;
+
+    state.schedules = (scheduleData || []).map(row => ({
+      employee: row.employee_name,
+      date: row.date,
+      stores: row.stores,
+      hours: row.hours,
+      statusType: row.status_type as any
+    }));
+
+    const uniqueEmployees = Array.from(new Set(state.schedules.map(s => s.employee)));
+    if (uniqueEmployees.length > 0 && !state.selectedEmployee) {
+      state.selectedEmployee = uniqueEmployees[0];
+    }
+
+    const { data: reportData, error: reportError } = await supabase
+      .from('daily_reports')
+      .select(`
+        id,
+        employee_name,
+        date,
+        total_km,
+        visits (
+          id,
+          store_number,
+          start_time,
+          end_time,
+          events (
+            id,
+            type,
+            amodit_id,
+            amount
+          )
+        )
+      `)
+      .eq('date', state.selectedDate);
+
+    if (reportError) throw reportError;
+
+    const newReports: Record<string, DailyReport> = {};
+    if (reportData) {
+      reportData.forEach((rep: any) => {
+        const key = `${rep.employee_name}:${rep.date}`;
+        newReports[key] = {
+          id: rep.id,
+          user_id: rep.employee_name,
+          date: rep.date,
+          total_km: parseFloat(rep.total_km) || 0,
+          visits: (rep.visits || []).map((v: any) => ({
+            id: v.id,
+            store_number: v.store_number,
+            start_time: v.start_time,
+            end_time: v.end_time,
+            events: (v.events || []).map((e: any) => ({
+              id: e.id,
+              type: e.type,
+              amodit_id: e.amodit_id,
+              amount: parseFloat(e.amount) || 0
+            }))
+          }))
+        };
+      });
+    }
+    state.reports = newReports;
+
+  } catch (error) {
+    console.error("Błąd podczas pobierania danych z Supabase:", error);
+    showAlert(`Błąd połączenia z bazą danych: ${(error as Error).message}`, 'danger');
+  }
+}
+
+// --- WIDOKI UI ---
 
 function render() {
   const mainContent = document.getElementById('mainContent');
@@ -154,13 +250,11 @@ function render() {
   }
 }
 
-// --- WIDOK: LIDER ---
-
 function renderLiderView(container: HTMLElement) {
   const importCard = document.createElement('div');
   importCard.className = 'card';
   importCard.innerHTML = `
-    <h3>Panel Lidera: Import nowego grafiku pracy</h3>
+    <h3>Panel Lidera: Import nowego grafiku do bazy Supabase</h3>
     <div class="form-group">
       <label>Wybierz plik Excel (.xlsx) z dysku:</label>
       <input type="file" id="excelFileInput" accept=".xlsx, .xls" />
@@ -174,12 +268,11 @@ function renderLiderView(container: HTMLElement) {
   const monitoringCard = document.createElement('div');
   monitoringCard.className = 'card';
   
-  // Lista unikalnych pracowników (przefiltrowana przy imporcie)
   const employees = Array.from(new Set(state.schedules.map(s => s.employee)));
   
   let employeesRowsHtml = '';
   if (employees.length === 0) {
-    employeesRowsHtml = `<tr><td colspan="4" style="text-align:center; color: #888;">Brak danych o grafikach. Wgraj plik Excel powyżej.</td></tr>`;
+    employeesRowsHtml = `<tr><td colspan="4" style="text-align:center; color: #888;">Brak danych o grafikach w bazie danych. Wgraj plik Excel powyżej.</td></tr>`;
   } else {
     employees.forEach(emp => {
       const daySchedule = state.schedules.find(s => s.employee === emp && s.date === state.selectedDate);
@@ -200,7 +293,6 @@ function renderLiderView(container: HTMLElement) {
       const reportKey = `${emp}:${state.selectedDate}`;
       const hasReport = !!state.reports[reportKey];
       
-      // Krok 3: Określenie statusu na podstawie planu dnia
       let statusText = '';
       if (hasReport) {
         statusText = `<span style="color: #28a745; font-weight: bold;">Wysłano</span>`;
@@ -240,7 +332,7 @@ function renderLiderView(container: HTMLElement) {
       <thead>
         <tr>
           <th>Pracownik</th>
-          <th>Planowany grafik na ten dzień</th>
+          <th>Planowany grafik</th>
           <th>Status raportu</th>
           <th>Akcja</th>
         </tr>
@@ -256,9 +348,9 @@ function renderLiderView(container: HTMLElement) {
   container.appendChild(monitoringCard);
 
   const dateSelect = monitoringCard.querySelector('#liderDateSelect') as HTMLInputElement;
-  dateSelect.addEventListener('change', (e) => {
+  dateSelect.addEventListener('change', async (e) => {
     state.selectedDate = (e.target as HTMLInputElement).value;
-    saveState();
+    await fetchDataFromSupabase();
     render();
   });
 
@@ -313,15 +405,9 @@ function renderLiderView(container: HTMLElement) {
   };
 }
 
-// --- WIDOK: PRACOWNIK ---
-
 function renderPracownikView(container: HTMLElement) {
   const employees = Array.from(new Set(state.schedules.map(s => s.employee)));
   
-  if (employees.length > 0 && !state.selectedEmployee) {
-    state.selectedEmployee = employees[0];
-  }
-
   let employeeSelectorHtml = '';
   if (employees.length > 0) {
     employeeSelectorHtml = `
@@ -349,10 +435,10 @@ function renderPracownikView(container: HTMLElement) {
   container.appendChild(profileCard);
 
   const dateSelect = profileCard.querySelector('#pracownikDateSelect') as HTMLInputElement;
-  dateSelect.addEventListener('change', (e) => {
+  dateSelect.addEventListener('change', async (e) => {
     state.selectedDate = (e.target as HTMLInputElement).value;
     activeDraftReport = null;
-    saveState();
+    await fetchDataFromSupabase();
     render();
   });
 
@@ -361,7 +447,6 @@ function renderPracownikView(container: HTMLElement) {
     empSelect.addEventListener('change', (e) => {
       state.selectedEmployee = (e.target as HTMLSelectElement).value;
       activeDraftReport = null;
-      saveState();
       render();
     });
   }
@@ -398,8 +483,6 @@ function renderPracownikView(container: HTMLElement) {
   }
 }
 
-// --- GENEROWANIE I OBSŁUGA DYNAMICZNEGO FORMULARZA RAPORTU ---
-
 function renderReportForm(container: HTMLElement) {
   const formCard = document.createElement('div');
   formCard.className = 'card';
@@ -410,30 +493,57 @@ function renderReportForm(container: HTMLElement) {
   if (existingReport) {
     formCard.innerHTML = `
       <h3 style="color: green;">✓ Raport na dzień ${state.selectedDate} został wysłany</h3>
-      <p>Możesz go podglądnąć w panelu lidera. Jeśli chcesz wprowadzić korektę, możesz go usunąć i uzupełnić ponownie.</p>
-      <button class="btn-danger" id="btnDeleteReport">Usuń i uzupełnij ponownie</button>
+      <p>Raport jest zapisany w bazie danych Supabase. Jeśli chcesz wprowadzić korektę, możesz go usunąć z bazy i utworzyć na nowo.</p>
+      <button class="btn-danger" id="btnDeleteReport">Usuń raport z bazy</button>
     `;
     container.appendChild(formCard);
 
-    formCard.querySelector('#btnDeleteReport')?.addEventListener('click', () => {
-      if (confirm("Czy na pewno chcesz usunąć wysłany raport i utworzyć go na nowo?")) {
-        delete state.reports[reportKey];
-        activeDraftReport = null;
-        saveState();
-        showAlert("Raport został usunięty. Możesz teraz wprowadzić nowe dane.");
-        render();
+    formCard.querySelector('#btnDeleteReport')?.addEventListener('click', async () => {
+      if (confirm("Czy na pewno chcesz usunąć ten raport z bazy danych Supabase?")) {
+        try {
+          const { error } = await supabase
+            .from('daily_reports')
+            .delete()
+            .eq('id', existingReport.id);
+
+          if (error) throw error;
+
+          activeDraftReport = null;
+          showAlert("Raport został pomyślnie usunięty z bazy danych.");
+          await fetchDataFromSupabase();
+          render();
+        } catch (err) {
+          showAlert(`Nie udało się usunąć raportu: ${(err as Error).message}`, 'danger');
+        }
       }
     });
     return;
   }
 
+  // Budowa formularza raportu z domyślnym autouzupełnieniem z grafiku
   if (!activeDraftReport || activeDraftReport.user_id !== state.selectedEmployee || activeDraftReport.date !== state.selectedDate) {
+    const todaySchedule = state.schedules.find(s => s.employee === state.selectedEmployee && s.date === state.selectedDate);
+    
+    let initialVisits: VisitItem[] = [];
+    
+    // Jeśli pracownik ma zaplanowaną pracę w grafiku, automatycznie pre-populujemy wizyty
+    if (todaySchedule && todaySchedule.statusType === 'work') {
+      const parsedTimes = parseHours(todaySchedule.hours);
+      initialVisits = todaySchedule.stores.map(storeNum => ({
+        id: Math.random().toString(36).substring(2, 9),
+        store_number: storeNum,
+        start_time: parsedTimes.start,
+        end_time: parsedTimes.end,
+        events: []
+      }));
+    }
+
     activeDraftReport = {
-      id: crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).substring(2, 11),
+      id: '',
       user_id: state.selectedEmployee,
       date: state.selectedDate,
       total_km: 0,
-      visits: []
+      visits: initialVisits
     };
   }
 
@@ -446,7 +556,7 @@ function renderReportForm(container: HTMLElement) {
         <div class="event-box">
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
             <strong>Zdarzenie #${eIdx + 1}</strong>
-            <button class="btn-danger" style="padding: 2px 6px; font-size: 0.8em;" onclick="window.removeEvent(${vIdx}, ${eIdx})">Usuń zdarzenie</button>
+            <button class="btn-danger" style="padding: 2px 6px; font-size: 0.8em;" onclick="window.removeEvent(${vIdx}, ${eIdx})">Usuń</button>
           </div>
           <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px;">
             <div class="form-group">
@@ -494,7 +604,7 @@ function renderReportForm(container: HTMLElement) {
 
         <div style="background: #fdfdfd; padding: 10px; border-radius: 4px; margin-top: 10px;">
           <div style="display: flex; justify-content: space-between; align-items: center;">
-            <span style="font-weight: bold;">Zdarzenia (Ujęcia / Wykrycia) w tym sklepie:</span>
+            <span style="font-weight: bold;">Zdarzenia w tym sklepie:</span>
             <button type="button" style="background-color: #17a2b8;" onclick="window.addEvent(${vIdx})">+ Dodaj zdarzenie</button>
           </div>
           ${eventsFormHtml}
@@ -517,12 +627,11 @@ function renderReportForm(container: HTMLElement) {
         <button type="button" style="background-color: #28a745;" onclick="window.addVisit()">+ Dodaj kolejny sklep</button>
       </div>
       
-      ${visitsFormHtml === '' ? '<p style="font-style: italic; color: #888; text-align: center; padding: 20px; border: 1px dashed #ccc; border-radius: 4px;">Nie dodano jeszcze żadnego sklepu za ten dzień. Kliknij przycisk powyżej, aby dodać wizytę.</p>' : visitsFormHtml}
+      ${visitsFormHtml === '' ? '<p style="font-style: italic; color: #888; text-align: center; padding: 20px; border: 1px dashed #ccc; border-radius: 4px;">Nie dodano jeszcze żadnego sklepu. Kliknij przycisk powyżej, aby dodać wizytę.</p>' : visitsFormHtml}
     </div>
 
     <div style="margin-top: 30px; display: flex; justify-content: flex-end; gap: 10px;">
-      <button class="btn-secondary" id="btnSaveDraft">Zapisz wersję roboczą</button>
-      <button id="btnSubmitReport" style="background-color: #28a745; font-size: 1.1em; font-weight: bold; padding: 10px 20px;">Wyślij raport do lidera</button>
+      <button id="btnSubmitReport" style="background-color: #28a745; font-size: 1.1em; font-weight: bold; padding: 10px 20px;">Wyślij raport do bazy Supabase</button>
     </div>
   `;
 
@@ -530,7 +639,7 @@ function renderReportForm(container: HTMLElement) {
 
   (window as any).addVisit = () => {
     activeDraftReport?.visits.push({
-      id: Math.random().toString(36).substring(2, 9),
+      id: '',
       store_number: '',
       start_time: '08:00',
       end_time: '16:00',
@@ -554,7 +663,7 @@ function renderReportForm(container: HTMLElement) {
 
   (window as any).addEvent = (visitIndex: number) => {
     activeDraftReport?.visits[visitIndex].events.push({
-      id: Math.random().toString(36).substring(2, 9),
+      id: '',
       type: 'ujecie',
       amodit_id: '',
       amount: 0
@@ -587,45 +696,91 @@ function renderReportForm(container: HTMLElement) {
     }
   };
 
-  document.getElementById('btnSaveDraft')?.addEventListener('click', () => {
-    saveKmInput();
-    showAlert("Zapisano wersję roboczą raportu.");
-  });
-
-  document.getElementById('btnSubmitReport')?.addEventListener('click', () => {
+  document.getElementById('btnSubmitReport')?.addEventListener('click', async () => {
     saveKmInput();
     if (!activeDraftReport) return;
 
     if (activeDraftReport.visits.length === 0) {
-      alert("Dodaj przynajmniej jeden sklep (wizytę), w którym pracowałeś.");
+      alert("Dodaj przynajmniej jeden sklep, w którym pracowałeś.");
       return;
     }
 
     const hasEmptyStores = activeDraftReport.visits.some(v => !v.store_number.trim());
     if (hasEmptyStores) {
-      alert("Uzupełnij numery drogerii we wszystkich dodanych wizytach.");
+      alert("Uzupełnij numery drogerii.");
       return;
     }
 
-    state.reports[reportKey] = { ...activeDraftReport };
-    activeDraftReport = null;
-    saveState();
-    showAlert("Raport został pomyślnie wysłany do lidera!");
-    render();
+    showAlert("Wysyłanie raportu do bazy Supabase...");
+
+    try {
+      const { data: reportData, error: reportError } = await supabase
+        .from('daily_reports')
+        .insert({
+          employee_name: activeDraftReport.user_id,
+          date: activeDraftReport.date,
+          total_km: activeDraftReport.total_km
+        })
+        .select()
+        .single();
+
+      if (reportError) throw reportError;
+      const reportId = reportData.id;
+
+      for (const visit of activeDraftReport.visits) {
+        const { data: visitData, error: visitError } = await supabase
+          .from('visits')
+          .insert({
+            report_id: reportId,
+            store_number: visit.store_number,
+            start_time: visit.start_time,
+            end_time: visit.end_time
+          })
+          .select()
+          .single();
+
+        if (visitError) throw visitError;
+        const visitId = visitData.id;
+
+        if (visit.events.length > 0) {
+          const eventsToInsert = visit.events.map(e => ({
+            visit_id: visitId,
+            type: e.type,
+            amodit_id: e.amodit_id || null,
+            amount: e.amount
+          }));
+
+          const { error: eventsError } = await supabase
+            .from('events')
+            .insert(eventsToInsert);
+
+          if (eventsError) throw eventsError;
+        }
+      }
+
+      activeDraftReport = null;
+      showAlert("Raport został pomyślnie wysłany i zapisany w bazie danych Supabase!");
+      await fetchDataFromSupabase();
+      render();
+
+    } catch (err) {
+      console.error("Błąd podczas zapisu raportu:", err);
+      showAlert(`Błąd zapisu raportu: ${(err as Error).message}`, 'danger');
+    }
   });
 }
 
-// --- OBSŁUGA IMPORTU GRAFIKU EXCEL (LIDER) ---
+// --- IMPORT EXCELA (LIDER) ---
 
 function handleExcelUpload(event: Event): void {
   const target = event.target as HTMLInputElement;
   if (!target.files || target.files.length === 0) return;
 
   const file = target.files[0];
-  showAlert(`Odczytywanie pliku: ${file.name}...`);
+  showAlert(`Przetwarzanie pliku: ${file.name}...`);
 
   const reader = new FileReader();
-  reader.onload = (e: ProgressEvent<FileReader>) => {
+  reader.onload = async (e: ProgressEvent<FileReader>) => {
     try {
       const data = new Uint8Array(e.target?.result as ArrayBuffer);
       const workbook = XLSX.read(data, { type: 'array' });
@@ -642,16 +797,36 @@ function handleExcelUpload(event: Event): void {
       const parsedSchedules = parseExcelSchedule(rawRows);
       
       if (parsedSchedules.length > 0) {
-        state.schedules = parsedSchedules;
+        showAlert("Zapisywanie grafiku w bazie danych Supabase...");
+
+        const schedulesToInsert = parsedSchedules.map(item => ({
+          employee_name: item.employee,
+          date: item.date,
+          stores: item.stores,
+          hours: item.hours,
+          status_type: item.statusType
+        }));
+
+        const uniqueDates = Array.from(new Set(parsedSchedules.map(s => s.date)));
+        for (const uDate of uniqueDates) {
+          await supabase.from('schedules').delete().eq('date', uDate);
+        }
+
+        const { error: insertError } = await supabase
+          .from('schedules')
+          .insert(schedulesToInsert);
+
+        if (insertError) throw insertError;
+
         state.selectedEmployee = parsedSchedules[0].employee;
-        saveState();
-        showAlert(`Pomyślnie zaimportowano grafik z arkusza "${latestSheetName}". Liczba rekordów: ${parsedSchedules.length}`);
+        showAlert(`Pomyślnie zaimportowano grafik do Supabase (${parsedSchedules.length} rekordów)!`);
+        await fetchDataFromSupabase();
         render();
       } else {
-        throw new Error('Nie udało się wyodrębnić żadnych danych z grafiku.');
+        throw new Error('Nie znaleziono poprawnych rekordów w pliku Excel.');
       }
     } catch (error) {
-      showAlert(`Błąd importu pliku: ${(error as Error).message}`, 'danger');
+      showAlert(`Błąd importu: ${(error as Error).message}`, 'danger');
     }
   };
   reader.readAsArrayBuffer(file);
@@ -698,7 +873,6 @@ function parseExcelSchedule(rows: any[][]): DailyScheduleRecord[] {
       }
     }
 
-    // Krok 2: Sprawdzenie, czy wykryty ciąg znaków to rzeczywisty pracownik, a nie legenda/informacje o sklepach
     if (!empName || !isRealEmployeeName(empName)) {
       continue;
     }
