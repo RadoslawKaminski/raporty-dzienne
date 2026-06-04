@@ -2,69 +2,44 @@
 <html lang="pl">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
     <title>System Raportów Dziennych</title>
-    <style>
-      body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background-color: #f8f9fa; color: #333; margin: 0; padding: 0; }
-      .container { max-width: 900px; margin: 0 auto; padding: 20px; }
-      header { background: #343a40; color: #fff; padding: 15px 20px; display: flex; justify-content: space-between; align-items: center; }
-      .role-selector { display: flex; gap: 10px; }
-      .role-btn { padding: 8px 16px; border: none; cursor: pointer; border-radius: 4px; font-weight: bold; }
-      .role-btn.active { background-color: #007bff; color: white; }
-      .role-btn.inactive { background-color: #6c757d; color: white; }
-      .card { background: white; border-radius: 6px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); padding: 20px; margin-bottom: 20px; }
-      button { padding: 8px 12px; cursor: pointer; background-color: #007bff; color: white; border: none; border-radius: 4px; }
-      button:hover { background-color: #0056b3; }
-      .btn-danger { background-color: #dc3545; }
-      .btn-danger:hover { background-color: #bd2130; }
-      .btn-secondary { background-color: #6c757d; }
-      .btn-secondary:hover { background-color: #5a6268; }
-      .form-group { margin-bottom: 15px; }
-      .form-group label { display: block; margin-bottom: 5px; font-weight: bold; }
-      input, select, textarea { width: 100%; padding: 8px; box-sizing: border-box; border: 1px solid #ccc; border-radius: 4px; }
-      .visit-box { border: 1px solid #ddd; padding: 15px; margin-bottom: 15px; background: #fdfdfd; border-radius: 4px; }
-      .event-box { border-left: 3px solid #17a2b8; padding: 10px; margin-top: 10px; background: #f1f7f9; }
-      table { width: 100%; border-collapse: collapse; margin-top: 15px; }
-      table, th, td { border: 1px solid #dee2e6; }
-      th, td { padding: 10px; text-align: left; }
-      th { background-color: #f1f3f5; }
-    </style>
   </head>
   <body>
     <header>
-      <h2>System Raportowania</h2>
-      <div style="display: flex; align-items: center; gap: 15px;">
+      <h2>Raporty</h2>
+      <div style="display: flex; align-items: center; gap: 10px;">
         <!-- Informacje o zalogowanym użytkowniku -->
-        <div id="userHeaderInfo" style="display: none; color: white; font-size: 0.9em; text-align: right;">
-          Zalogowany: <strong id="loggedUserName">-</strong> (<span id="loggedUserRole">-</span>)<br>
-          <a href="#" id="btnLogout" style="color: #ffc107; font-weight: bold; text-decoration: none;">Wyloguj się</a>
+        <div id="userHeaderInfo" style="display: none; color: white; font-size: 0.8em; text-align: right; line-height: 1.2;">
+          <strong id="loggedUserName">-</strong> (<span id="loggedUserRole">-</span>)<br>
+          <a href="#" id="btnLogout" style="color: var(--danger); text-decoration: none;">Wyloguj</a>
         </div>
         <div class="role-selector" id="roleSelectorContainer" style="display: none;">
           <button id="btnRolePracownik" class="role-btn active">Pracownik</button>
-          <button id="btnRoleLider" class="role-btn inactive">Lider / Admin</button>
+          <button id="btnRoleLider" class="role-btn inactive">Lider</button>
         </div>
       </div>
     </header>
 
     <div class="container">
       <!-- Status powiadomień -->
-      <div id="statusAlert" style="display:none; padding: 10px; margin-bottom: 20px; border-radius: 4px;"></div>
+      <div id="statusAlert" style="display:none; padding: 12px; margin-bottom: 16px; border-radius: 8px; font-size: 0.9em;"></div>
       
-      <!-- Widok Logowania i Rejestracji -->
-      <div id="authView" class="card" style="display: none; max-width: 450px; margin: 40px auto;">
-        <h3 id="authTitle" style="margin-top: 0;">Zaloguj się</h3>
+      <!-- Widok Logowania -->
+      <div id="authView" class="card" style="display: none; max-width: 400px; margin: 40px auto;">
+        <h3 id="authTitle" style="text-align: center; font-size: 1.3em;">Zaloguj się</h3>
 
         <div class="form-group">
           <label>Adres E-mail:</label>
-          <input type="email" id="authEmail" placeholder="np. jan.kowalski@firma.pl" />
+          <input type="email" id="authEmail" placeholder="Adres e-mail" />
         </div>
 
         <div class="form-group">
           <label>Hasło:</label>
-          <input type="password" id="authPassword" placeholder="min. 6 znaków" />
+          <input type="password" id="authPassword" placeholder="Hasło" />
         </div>
 
-        <button id="btnAuthSubmit" style="width: 100%; padding: 10px; font-weight: bold;">Zaloguj się</button>
+        <button id="btnAuthSubmit">Zaloguj się</button>
       </div>
 
       <!-- Zmienna zawartość w zależności od roli -->

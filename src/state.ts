@@ -21,7 +21,12 @@ export function setLastCreatedUserInfo(val: string | null) {
   lastCreatedUserInfo = val;
 }
 
-// Funkcja zapisu stanu przeniesiona do modułu stanu
 export function saveState() {
   localStorage.setItem('raporty_app_state', JSON.stringify(state));
 }
+
+// Mostek wywołań zwrotnych likwidujący zapętlenia importów (Circular Dependencies)
+export const appCallbacks = {
+  render: () => {},
+  fetchData: async () => {}
+};

@@ -1,9 +1,14 @@
+import './style.css'; // Import stylu CSS przez Vite
 import { supabase } from './supabaseClient';
-import { state, saveState } from './state';
+import { state, saveState, appCallbacks } from './state';
 import { showAlert } from './utils';
 import { renderLiderView, renderPracownikView } from './views';
 import type { DailyReport } from './types';
-import './excelParser'; // Rejestracja modułu Excela
+import './excelParser';
+
+// --- PODPIĘCIE REJESTRU WYWOŁAŃ (LIKWIDACJA CYKLICZNOŚCI) ---
+appCallbacks.render = render;
+appCallbacks.fetchData = fetchDataFromSupabase;
 
 // --- INICJALIZACJA ---
 initRoleSelectors();
@@ -43,8 +48,6 @@ function initRoleSelectors() {
     render();
   });
 }
-
-// --- ASYNCHRONICZNA KOMUNIKACJA Z SUPABASE ---
 
 export async function fetchDataFromSupabase() {
   try {
@@ -124,8 +127,6 @@ export async function fetchDataFromSupabase() {
   }
 }
 
-// --- PROCES RENDEROWANIA ---
-
 export function render() {
   const mainContent = document.getElementById('mainContent');
   if (!mainContent) return;
@@ -138,8 +139,6 @@ export function render() {
     renderPracownikView(mainContent);
   }
 }
-
-// --- OBSŁUGA AUTORYZACJI (SUPABASE AUTH) ---
 
 const authView = document.getElementById('authView') as HTMLDivElement;
 const btnAuthSubmit = document.getElementById('btnAuthSubmit') as HTMLButtonElement;

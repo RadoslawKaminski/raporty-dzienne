@@ -1,8 +1,7 @@
 import * as XLSX from 'xlsx';
 import { supabase } from './supabaseClient';
-import { state } from './state';
+import { state, appCallbacks } from './state';
 import { isRealEmployeeName, showAlert } from './utils';
-import { fetchDataFromSupabase, render } from './main';
 import type { DailyScheduleRecord } from './types';
 
 export function handleExcelUpload(event: Event): void {
@@ -53,8 +52,10 @@ export function handleExcelUpload(event: Event): void {
 
         state.selectedEmployee = parsedSchedules[0].employee;
         showAlert(`Pomyślnie zaimportowano grafik do Supabase (${parsedSchedules.length} rekordów)!`);
-        await fetchDataFromSupabase();
-        render();
+        
+        // Wywołanie asynchroniczne przez mostek
+        await appCallbacks.fetchData();
+        appCallbacks.render();
       } else {
         throw new Error('Nie znaleziono poprawnych rekordów w pliku Excel.');
       }
@@ -65,7 +66,6 @@ export function handleExcelUpload(event: Event): void {
   reader.readAsArrayBuffer(file);
 }
 
-// Rejestrujemy funkcję jako globalną do łatwego dostępu z poziomu views.ts
 (window as any).handleExcelUploadGlobal = handleExcelUpload;
 
 function parseExcelSchedule(rows: any[][]): DailyScheduleRecord[] {
